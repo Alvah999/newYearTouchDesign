@@ -4,6 +4,8 @@
 
 ## Try it in the browser first
 
+Online: <https://alvah999.github.io/newYearTouchDesign/>. Or run it on your own computer:
+
 1. In a terminal in this folder, run `node serve.js`.
 2. Open <http://localhost:8127> in Chrome or Edge.
 3. Click **Turn on camera** and allow access.
