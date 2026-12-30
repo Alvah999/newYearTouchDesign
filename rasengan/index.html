@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Rasengan</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;font:15px system-ui;color:#d6e8f5}
+body{display:grid;place-items:center}
+canvas{width:min(100vw,177.78vh);aspect-ratio:16/9;touch-action:none}
+#ui{position:fixed;left:0;right:0;bottom:14px;display:flex;flex-wrap:wrap;gap:12px;justify-content:center;align-items:center;pointer-events:none}
+#s{background:#000b;padding:8px 12px;border-radius:6px}
+button{pointer-events:auto;font:inherit;padding:9px 14px;border:0;border-radius:6px;background:#5cc8ff;color:#001626;cursor:pointer}
+button[hidden]{display:none}
+button:focus-visible{outline:2px solid #fff;outline-offset:2px}
+video{position:fixed;width:2px;height:2px;opacity:0;pointer-events:none}
+</style>
+</head>
+<body>
+<canvas id="c" width="1280" height="720"></canvas>
+<video id="v" playsinline muted></video>
+<div id="ui"><div id="s" role="status">Move the mouse to form it. Click and hold to release.</div><button id="b">Turn on camera</button><button id="h" aria-pressed="true" hidden>Headband: on</button></div>
+<script id="frag" type="x-shader">
+// RASENGAN: a spinning ball of blue energy, drawn over the camera image.
+uniform vec4 uHand;   // x, y, charge, time. Charge is 0 to 1, or negative while releasing.
+uniform vec4 uBall;   // radius, camera on (0 or 1), camera scale x, camera scale y
+layout(location = 0) out vec4 fragColor;
+
+const float SPIN = 7.0;        // rotation speed
+const float STRANDS = 9.0;     // more = finer lines
+const float GLOW = 1.0;        // light around the ball
+const vec3 DEEP = vec3(0.03, 0.22, 1.00);
+const vec3 CYAN = vec3(0.25, 0.75, 1.00);
+
+float hash(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.zyx + 31.32);
+    return fract((p.x + p.y) * p.z);
+}
+float noise(vec3 p) {
+    vec3 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    vec2 e = vec2(0.0, 1.0);
+    return mix(mix(mix(hash(i), hash(i + e.yxx), f.x), mix(hash(i + e.xyx), hash(i + e.yyx), f.x), f.y),
+               mix(mix(hash(i + e.xxy), hash(i + e.yxy), f.x), mix(hash(i + e.xyy), hash(i + e.yyy), f.x), f.y), f.z);
+}
+mat2 turn(float a) { float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
+
+// Thin bright lines wrapped around a sphere, spinning about a tilted axis
+float strands(vec3 p, float layer, float t) {
+    p.xy = turn(layer * 1.3 + 0.4) * p.xy;
+    p.yz = turn(layer * 2.1) * p.yz;
+    p.xz = turn(t * (1.0 + 0.23 * layer) + p.y * 2.5) * p.xz;
+    float n = noise(vec3(p.x * 1.6, p.y * STRANDS, p.z * 1.6) + layer * 17.0);
+    return pow(1.0 - abs(2.0 * n - 1.0), 7.0);
+}
+
+void main() {
+    vec2 uv = vUV.st;
+    vec2 pos = (uv * 2.0 - 1.0) * vec2(1.0, 0.5625);
+    float t = uHand.w;
+    float charge = clamp(abs(uHand.z), 0.0, 1.0);
+    float boom = uHand.z < 0.0 ? 1.0 - charge : 0.0;     // 0 to 1 while releasing
+    float form = uHand.z < 0.0 ? 1.0 : smoothstep(0.0, 1.0, charge);
+    float fade = 1.0 - boom;
+
+    float R = max(uBall.x * form * (1.0 + 1.5 * boom), 0.001);
+    R *= 1.0 + 0.025 * sin(t * 31.0) * form;             // unstable flicker
+    vec2 d = (pos - uHand.xy) / R;
+    float r = length(d), a = atan(d.y, d.x);
+
+    // Background: the camera, darkened so the energy stands out
+    vec3 cam = texture(sTD2DInputs[0], 0.5 + (uv - 0.5) * uBall.zw).rgb * uBall.y;
+    vec3 colour = cam * mix(1.0, 0.45, form * fade);
+    colour += vec3(0.004, 0.010, 0.030) * (1.0 - uBall.y);
+    colour += cam * CYAN * 2.2 * form * fade * exp(-r * 0.75);   // light on your hand
+
+    vec3 light = vec3(0.0);
+    if (form > 0.01 && r < 1.0) {                        // the ball
+        float z = sqrt(1.0 - r * r), lines = 0.0;
+        for (int i = 0; i < 3; i++) {
+            float k = float(i);
+            lines += strands(vec3(d, z), k, t * SPIN);
+            lines += 0.55 * strands(vec3(d, -z), k + 3.0, t * SPIN);
+        }
+        colour *= 1.0 - 0.75 * fade * smoothstep(1.0, 0.75, r);
+        light += DEEP * (0.45 + 0.9 * pow(r, 4.0));
+        light += mix(CYAN, vec3(1.0), 0.45) * lines * 0.75;
+        light += vec3(0.75, 0.93, 1.0) * 2.6 * exp(-r * r * 9.0);
+        light *= smoothstep(1.0, 0.93, r) * fade;
+    }
+    if (form > 0.01 && r < 5.0) {                        // glow and wind outside
+        float outside = smoothstep(0.90, 1.05, r);
+        light += mix(DEEP, CYAN, 0.35) * GLOW * outside * exp(-(r - 1.0) * 2.4) * 0.9 * fade;
+        vec2 w = turn(t * SPIN * 0.8 + 3.0 * log(r + 0.05)) * (d / max(r, 0.001));
+        float wind = pow(noise(vec3(w * 2.6, r * 4.0 - t * 2.0)), 5.0);
+        light += CYAN * wind * 5.0 * outside * exp(-(r - 1.0) * 1.7) * fade;
+    }
+    if (boom > 0.0) {                                    // release: flash, ring, rays
+        float q = length(pos - uHand.xy) / max(uBall.x, 0.001);
+        float ring = q - 9.0 * sqrt(boom);
+        light += CYAN * 1.8 * exp(-ring * ring * 5.0) * fade;
+        float rays = pow(noise(vec3(cos(a) * 9.0, sin(a) * 9.0, 4.0)), 4.0);
+        light += mix(CYAN, vec3(1.0), 0.4) * rays * 7.0 * exp(-q * 0.30) * smoothstep(0.0, -1.5, ring) * fade * fade;
+        light += vec3(0.7, 0.9, 1.0) * 2.5 * pow(fade, 6.0) * exp(-q * 0.35);
+    }
+    fragColor = vec4(1.0 - (1.0 - min(colour, 1.0)) * exp(-light), 1.0);
+}
+</script>
+<script>
+const $=i=>document.getElementById(i),C=$('c'),V=$('v'),B=$('b');
+const say=t=>{if($('s').textContent!==t)$('s').textContent=t};
+const gl=C.getContext('webgl2',{preserveDrawingBuffer:true});
+if(!gl){say('This browser cannot run the effect (needs WebGL2).');throw Error('no webgl2')}
+
+// --- Drawing ---
+const HEAD='#version 300 es\nprecision highp float;precision highp int;\n';
+function program(vs,fs){const p=gl.createProgram();
+  for(const [type,src] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));gl.attachShader(p,s)}
+  gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));return p}
+const P=program(HEAD+'out vec3 vUV;void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);vUV=vec3(p,0);gl_Position=vec4(p*2.-1.,0,1);}',
+  HEAD+'in vec3 vUV;uniform sampler2D sTD2DInputs[1];\n'+$('frag').textContent);
+gl.useProgram(P);gl.bindVertexArray(gl.createVertexArray());
+gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);
+gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));
+for(const [k,v] of [[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,k,v);
+const uHand=gl.getUniformLocation(P,'uHand'),uBall=gl.getUniformLocation(P,'uBall');
+
+// --- State: where the hand is, and how charged the ball is ---
+const CHARGE_TIME=1.2,RELEASE_TIME=0.9;
+const want={x:0,y:0,size:.2,seen:true,fist:false},now={x:0,y:0,size:.2};
+let charge=0,releasing=false,time=0,camera=false,fit=[1,1];
+function update(dt){time+=dt;const k=1-Math.exp(-dt*22);
+  if(!releasing)for(const i of ['x','y','size'])now[i]+=(want[i]-now[i])*k;
+  if(want.seen&&want.fist&&charge>.35&&!releasing){releasing=true;charge=1}
+  if(releasing){charge-=dt/RELEASE_TIME;if(charge<=0){charge=0;releasing=false}}
+  else charge=Math.max(0,Math.min(1,charge+(want.seen&&!want.fist?dt/CHARGE_TIME:-dt/.4)))}
+let fresh=false;
+function draw(){if(camera&&fresh){gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,view);fresh=false}
+  gl.uniform4f(uHand,now.x,now.y,releasing?-Math.max(charge,.0001):charge,time);
+  gl.uniform4f(uBall,now.size,camera?1:0,-fit[0],fit[1]);gl.drawArrays(gl.TRIANGLES,0,3)}
+
+// --- Mouse and touch ---
+C.onpointermove=e=>{if(camera)return;const r=C.getBoundingClientRect();want.x=(e.clientX-r.left)/r.width*2-1;want.y=(1-(e.clientY-r.top)/r.height*2)*.5625};
+C.onpointerdown=()=>{if(!camera)want.fist=true};
+onpointerup=onpointercancel=()=>{if(!camera)want.fist=false};
+
+// --- Headband: drawn onto the camera picture, so the energy also lights it ---
+const view=document.createElement('canvas'),vx=view.getContext('2d'),layer=document.createElement('canvas'),bx=layer.getContext('2d');
+let faceTracker,face=null,faceLost=0,hand=null,bandOn=true;
+const ROW=[21,68,104,69,108,151,337,299,333,298,251];     // face points across the forehead
+function useFace(l){
+  if(!l){if(++faceLost>6)face=null;return}
+  faceLost=0;const W=V.videoWidth,H=V.videoHeight,p=l.map(q=>[q.x*W,q.y*H,q.z*W]);
+  const jump=face?Math.hypot(face[151][0]-p[151][0],face[151][1]-p[151][1])/W:1,k=Math.min(1,.45+jump*30);
+  face=face?p.map((q,i)=>q.map((n,j)=>face[i][j]+(n-face[i][j])*k)):p}
+// Returns at(s, v): s = distance from the middle, v = height on the band. Both in band heights.
+function bandShape(){
+  const up=[0,1,2].map(i=>face[10][i]-face[152][i]),len=Math.hypot(...up),h=len*.165,u=up.map(n=>n/len);
+  const pts=ROW.map(i=>face[i].slice());
+  // Reach out over the hair, then level the row into one smooth arc that dips slightly at the sides
+  for(const [end,next] of [[0,1],[10,9]])pts[end]=pts[next].map((n,j)=>n+(pts[end][j]-n)*1.7);
+  const c=face[151].slice(),rise=p=>(p[0]-c[0])*u[0]+(p[1]-c[1])*u[1]+(p[2]-c[2])*u[2];
+  for(const p of pts){const r=rise(p);for(let j=0;j<3;j++)p[j]-=u[j]*r}
+  const far=[pts[0],pts[10]].map(p=>Math.hypot(...p.map((n,j)=>n-c[j])));
+  pts.forEach((p,i)=>{const q=Math.hypot(...p.map((n,j)=>n-c[j]))/far[i<5?0:1];for(let j=0;j<3;j++)p[j]-=u[j]*h*.4*q*q});
+  const at=[0];for(let i=1;i<11;i++)at[i]=at[i-1]+Math.hypot(...[0,1,2].map(j=>pts[i][j]-pts[i-1][j]))/h;
+  const mid=at[5],pos=at.map(n=>n-mid);
+  const spline=(i,t,j)=>{const g=n=>pts[Math.max(0,Math.min(10,n))][j],a=g(i-1),b=g(i),c=g(i+1),d=g(i+2);
+    return .5*(2*b+(c-a)*t+(2*a-5*b+4*c-d)*t*t+(3*b-a-3*c+d)*t*t*t)};
+  return {h,left:pos[0],right:pos[10],at(s,v){let i=0;while(i<9&&s>pos[i+1])i++;const t=(s-pos[i])/(pos[i+1]-pos[i]);
+    return [spline(i,t,0)+u[0]*h*(v-.12),spline(i,t,1)+u[1]*h*(v-.12)]}}}
+function trace(b,points,close){bx.beginPath();points.forEach(([s,v],i)=>{const p=b.at(s,v);i?bx.lineTo(p[0],p[1]):bx.moveTo(p[0],p[1])});if(close)bx.closePath()}
+function box(l,r,lo,hi,c=0){const o=[],n=24,arc=(x,y,a)=>{for(let i=0;i<=6;i++){const q=a+i*Math.PI/12;o.push([x+c*Math.cos(q),y+c*Math.sin(q)])}};
+  if(c){arc(r-c,hi-c,0);for(let i=1;i<n;i++)o.push([r-c+(l-r+2*c)*i/n,hi]);arc(l+c,hi-c,Math.PI/2);arc(l+c,lo+c,Math.PI);for(let i=1;i<n;i++)o.push([l+c+(r-l-2*c)*i/n,lo]);arc(r-c,lo+c,Math.PI*1.5);return o}
+  for(let i=0;i<=n;i++)o.push([l+(r-l)*i/n,hi]);for(let i=n;i>=0;i--)o.push([l+(r-l)*i/n,lo]);return o}
+// Leaf emblem, centred on 0,0: a spiral that opens into a leaf with a pointed tip
+const LEAF=(()=>{const o=[];for(let i=0;i<=60;i++){const a=.6+i/60*Math.PI*3.35,r=.035+.225*i/60;o.push([r*Math.cos(a),r*Math.sin(a)])}return o})();
+const curve=(a,b,c)=>Array.from({length:15},(_,i)=>{const t=i/14;return [0,1].map(j=>(1-t)*(1-t)*a[j]+2*t*(1-t)*b[j]+t*t*c[j])});
+const LEAF_BODY=[...curve(LEAF[60],[.05,-.33],[.27,-.2]),...curve([.27,-.2],[.37,-.08],[.46,.24]),...curve([.46,.24],[.2,.36],[0,.3]),...curve([0,.3],[-.2,.28],[-.27,.08])];
+const LEAF_STEM=[[-.27,.08],[-.46,-.27],[-.13,-.235]];
+function drawBand(){
+  const b=bandShape(),{h}=b,W=layer.width,H=layer.height;bx.clearRect(0,0,W,H);bx.lineJoin=bx.lineCap='round';
+  const fill=(pts,style)=>{trace(b,pts,true);bx.fillStyle=style;bx.fill()},line=(pts,w,style,close)=>{trace(b,pts,close);bx.lineWidth=w*h;bx.strokeStyle=style;bx.stroke()};
+  const across=(l,r,stops)=>{const p=b.at(l,.5),q=b.at(r,.5),g=bx.createLinearGradient(p[0],p[1],q[0],q[1]);stops.forEach(([o,c])=>g.addColorStop(o,c));return g};
+  const down=(lo,hi,stops)=>{const p=b.at(0,hi),q=b.at(0,lo),g=bx.createLinearGradient(p[0],p[1],q[0],q[1]);stops.forEach(([o,c])=>g.addColorStop(o,c));return g};
+  // Cloth
+  bx.save();bx.shadowColor='#000a';bx.shadowBlur=h*.18;bx.shadowOffsetY=h*.06;fill(box(b.left,b.right,0,1),'#1d2f57');bx.restore();
+  fill(box(b.left,b.right,0,1),down(0,1,[[0,'#2f4a80'],[.35,'#22386a'],[1,'#121f3f']]));
+  fill(box(b.left,b.right,0,1),across(b.left,b.right,[[0,'#000a'],[.2,'#0000'],[.8,'#0000'],[1,'#000a']]));
+  for(const v of [.07,.93])line(Array.from({length:25},(_,i)=>[b.left+(b.right-b.left)*i/24,v]),.018,'#7f97cc66');
+  // Metal plate
+  const w=Math.min(1.55,b.right*.72,-b.left*.72),plate=box(-w,w,.09,.91,.12);
+  bx.save();bx.shadowColor='#000c';bx.shadowBlur=h*.1;bx.shadowOffsetY=h*.03;fill(plate,'#9aa3ad');bx.restore();
+  fill(plate,down(.09,.91,[[0,'#eef2f5'],[.3,'#b9c1c9'],[.55,'#8d969f'],[1,'#c3cad1']]));
+  fill(plate,across(-w,w,[[0,'#0006'],[.25,'#fff3'],[.42,'#fff0'],[.7,'#fff2'],[1,'#0006']]));
+  line(plate,.03,'#59616a',true);line(box(-w+.05,w-.05,.14,.86,.09),.015,'#ffffff80',true);
+  for(const side of [-1,1])for(const v of [.26,.5,.74]){const p=b.at(side*(w-.17),v),r=h*.052;
+    const g=bx.createRadialGradient(p[0]-r*.3,p[1]-r*.4,0,p[0],p[1],r);g.addColorStop(0,'#fff');g.addColorStop(1,'#5c646d');bx.fillStyle=g;bx.beginPath();bx.arc(p[0],p[1],r,0,7);bx.fill()}
+  // Emblem. The picture is mirrored on screen, so flip it here to read correctly.
+  const put=pts=>pts.map(([x,y])=>[-x*1.05,.5+y*1.05]);
+  for(const [dy,c,wd] of [[-.02,'#ffffffb0',.05],[0,'#20262d',.05]]){const m=pts=>put(pts).map(([x,y])=>[x,y+dy]);
+    line(m(LEAF),wd,c);line(m(LEAF_BODY),wd,c);line(m(LEAF_STEM),wd,c)}
+  // Keep a hand in front of the face visible: cut its shape out of the band
+  if(hand){const q=i=>[hand[i].x*W,hand[i].y*H],s=Math.hypot(q(5)[0]-q(17)[0],q(5)[1]-q(17)[1]);bx.save();bx.globalCompositeOperation='destination-out';
+    bx.beginPath();[0,1,5,9,13,17].forEach((i,n)=>n?bx.lineTo(...q(i)):bx.moveTo(...q(i)));bx.closePath();bx.lineWidth=s*.3;bx.fill();bx.stroke();
+    for(const f of [[1,2,3,4],[5,6,7,8],[9,10,11,12],[13,14,15,16],[17,18,19,20]]){bx.beginPath();f.forEach((i,n)=>n?bx.lineTo(...q(i)):bx.moveTo(...q(i)));bx.stroke()}bx.restore()}
+  vx.drawImage(layer,0,0)}
+
+// --- Webcam hand and face tracking (MediaPipe). Video is processed on this computer only. ---
+const MP='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+
+let tracker,stream,lost=0,lastV=-1;
+async function loadTracker(){if(tracker&&faceTracker)return;const m=await import(MP+'/vision_bundle.mjs'),files=await m.FilesetResolver.forVisionTasks(MP+'/wasm');
+  const opts=d=>({baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',delegate:d},runningMode:'VIDEO',numHands:1});
+  try{tracker=await m.HandLandmarker.createFromOptions(files,opts('GPU'))}catch(e){tracker=await m.HandLandmarker.createFromOptions(files,opts('CPU'))}
+  const face=d=>({baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',delegate:d},runningMode:'VIDEO',numFaces:1});
+  try{faceTracker=await m.FaceLandmarker.createFromOptions(files,face('GPU'))}catch(e){faceTracker=await m.FaceLandmarker.createFromOptions(files,face('CPU'))}}
+function useHand(l){
+  if(!l){if(++lost>8){want.seen=want.fist=false;say('Show one open hand to the camera')}return}
+  lost=0;const W=V.videoWidth,H=V.videoHeight,va=W/H,ca=16/9;
+  fit=va>ca?[ca/va,1]:[1,va/ca];                       // crop the camera to 16:9
+  const px=i=>-(l[i].x*2-1)/fit[0],py=i=>-(l[i].y*2-1)/fit[1]*.5625;
+  const dist=(a,b)=>Math.hypot(px(a)-px(b),py(a)-py(b));
+  let folded=0;for(const [tip,mid] of [[8,6],[12,10],[16,14],[20,18]])if(dist(tip,0)<dist(mid,0)*1.05)folded++;
+  want.fist=want.fist?folded>=2:folded>=3;
+  want.x=(px(0)+px(9)*2)/3;want.y=(py(0)+py(9)*2)/3;
+  want.size=Math.max(.07,Math.min(.36,Math.max(dist(0,9),dist(5,17)*1.3)*.95));
+  if(!want.seen&&!releasing)Object.assign(now,{x:want.x,y:want.y,size:want.size});
+  want.seen=true;say(releasing?'Release!':want.fist?'Open your hand to form it':charge<1?'Charging':'Ready. Make a fist to release')}
+function track(){if(V.readyState>=2&&V.currentTime!==lastV){lastV=V.currentTime;const t=performance.now();
+  if(view.width!==V.videoWidth||view.height!==V.videoHeight){view.width=layer.width=V.videoWidth;view.height=layer.height=V.videoHeight}
+  const found=tracker.detectForVideo(V,t).landmarks[0];useHand(found);if(found||lost>4)hand=found;
+  vx.drawImage(V,0,0);if(bandOn){useFace(faceTracker.detectForVideo(V,t).faceLandmarks[0]);if(face)drawBand()}fresh=true}}
+function stop(){camera=false;face=hand=null;$('h').hidden=true;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;V.srcObject=null;fit=[1,1];
+  Object.assign(want,{seen:true,fist:false,size:.2});B.textContent='Turn on camera'}
+B.onclick=async()=>{if(camera){stop();say('Move the mouse to form it. Click and hold to release.');return}
+  B.disabled=true;try{say('Waiting for camera permission');
+    stream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:720},facingMode:'user'}});
+    V.srcObject=stream;await V.play();say('Loading hand tracking');await loadTracker();
+    want.seen=false;charge=0;releasing=false;lost=0;camera=true;B.textContent='Turn off camera';$('h').hidden=false
+  }catch(e){stop();say({NotFoundError:'No camera found. Plug one in and try again.',NotAllowedError:'Camera blocked. Allow it in the browser and in Windows privacy settings.',NotReadableError:'Another app is using the camera. Close it and try again.'}[e.name]||'Could not start: '+e.message)}
+  B.disabled=false};
+$('h').onclick=()=>{bandOn=!bandOn;face=null;$('h').setAttribute('aria-pressed',bandOn);$('h').textContent='Headband: '+(bandOn?'on':'off')};
+
+let last=0;
+(function frame(t){requestAnimationFrame(frame);if(window.paused)return;const dt=Math.min((t-last)/1000||0,.05);last=t;if(camera)track();update(dt);draw()})(0);
+</script>
+</body>
+</html>
