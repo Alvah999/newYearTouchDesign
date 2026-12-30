@@ -10,9 +10,11 @@ A fan-made hand effect inspired by Naruto. Open your hand to form a spinning bal
 4. Hold one open hand up, 50-100 cm away, until it says **Ready**.
 5. Make a fist to release. Open your hand to form a new one.
 
+A ninja headband appears on your forehead and follows your head. Use the **Headband** button to turn it on or off. If the picture is slow, turn it off. It tracks one face and one hand.
+
 The ball grows as your hand gets closer. Without a camera, move the mouse, then click and hold to release.
 
-The page needs internet to load the hand tracker. Your video is processed on your computer and is not uploaded.
+The page needs internet to load the hand and face trackers. Your video is processed on your computer and is not uploaded.
 
 ## In TouchDesigner
 
@@ -21,7 +23,7 @@ The page needs internet to load the hand tracker. Your video is processed on you
 3. Go inside `rasengan` and look at `OUT`.
 4. Move the mouse to move the ball. Hold the left button to release it.
 
-Here the camera is only the background. Hand control needs the MediaPipe plugin and comes later.
+Here the camera is only the background, and there is no headband. Hand control needs the MediaPipe plugin and comes later.
 
 ## Change the look
 

@@ -11,6 +11,7 @@ canvas{width:min(100vw,177.78vh);aspect-ratio:16/9;touch-action:none}
 #ui{position:fixed;left:0;right:0;bottom:14px;display:flex;flex-wrap:wrap;gap:12px;justify-content:center;align-items:center;pointer-events:none}
 #s{background:#000b;padding:8px 12px;border-radius:6px}
 button{pointer-events:auto;font:inherit;padding:9px 14px;border:0;border-radius:6px;background:#5cc8ff;color:#001626;cursor:pointer}
+button[hidden]{display:none}
 button:focus-visible{outline:2px solid #fff;outline-offset:2px}
 video{position:fixed;width:2px;height:2px;opacity:0;pointer-events:none}
 </style>
@@ -18,7 +19,7 @@ video{position:fixed;width:2px;height:2px;opacity:0;pointer-events:none}
 <body>
 <canvas id="c" width="1280" height="720"></canvas>
 <video id="v" playsinline muted></video>
-<div id="ui"><div id="s" role="status">Move the mouse to form it. Click and hold to release.</div><button id="b">Turn on camera</button></div>
+<div id="ui"><div id="s" role="status">Move the mouse to form it. Click and hold to release.</div><button id="b">Turn on camera</button><button id="h" aria-pressed="true" hidden>Headband: on</button></div>
 <script id="frag" type="x-shader">
 // RASENGAN: a spinning ball of blue energy, drawn over the camera image.
 uniform vec4 uHand;   // x, y, charge, time. Charge is 0 to 1, or negative while releasing.
@@ -135,7 +136,8 @@ function update(dt){time+=dt;const k=1-Math.exp(-dt*22);
   if(want.seen&&want.fist&&charge>.35&&!releasing){releasing=true;charge=1}
   if(releasing){charge-=dt/RELEASE_TIME;if(charge<=0){charge=0;releasing=false}}
   else charge=Math.max(0,Math.min(1,charge+(want.seen&&!want.fist?dt/CHARGE_TIME:-dt/.4)))}
-function draw(){if(camera&&V.readyState>=2)gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,V);
+let fresh=false;
+function draw(){if(camera&&fresh){gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,view);fresh=false}
   gl.uniform4f(uHand,now.x,now.y,releasing?-Math.max(charge,.0001):charge,time);
   gl.uniform4f(uBall,now.size,camera?1:0,-fit[0],fit[1]);gl.drawArrays(gl.TRIANGLES,0,3)}
 
@@ -144,12 +146,77 @@ C.onpointermove=e=>{if(camera)return;const r=C.getBoundingClientRect();want.x=(e
 C.onpointerdown=()=>{if(!camera)want.fist=true};
 onpointerup=onpointercancel=()=>{if(!camera)want.fist=false};
 
-// --- Webcam hand tracking (MediaPipe). Video is processed on this computer only. ---
+// --- Headband: drawn onto the camera picture, so the energy also lights it ---
+const view=document.createElement('canvas'),vx=view.getContext('2d'),layer=document.createElement('canvas'),bx=layer.getContext('2d');
+let faceTracker,face=null,faceLost=0,hand=null,bandOn=true;
+const ROW=[21,68,104,69,108,151,337,299,333,298,251];     // face points across the forehead
+function useFace(l){
+  if(!l){if(++faceLost>6)face=null;return}
+  faceLost=0;const W=V.videoWidth,H=V.videoHeight,p=l.map(q=>[q.x*W,q.y*H,q.z*W]);
+  const jump=face?Math.hypot(face[151][0]-p[151][0],face[151][1]-p[151][1])/W:1,k=Math.min(1,.45+jump*30);
+  face=face?p.map((q,i)=>q.map((n,j)=>face[i][j]+(n-face[i][j])*k)):p}
+// Returns at(s, v): s = distance from the middle, v = height on the band. Both in band heights.
+function bandShape(){
+  const up=[0,1,2].map(i=>face[10][i]-face[152][i]),len=Math.hypot(...up),h=len*.165,u=up.map(n=>n/len);
+  const pts=ROW.map(i=>face[i].slice());
+  // Reach out over the hair, then level the row into one smooth arc that dips slightly at the sides
+  for(const [end,next] of [[0,1],[10,9]])pts[end]=pts[next].map((n,j)=>n+(pts[end][j]-n)*1.7);
+  const c=face[151].slice(),rise=p=>(p[0]-c[0])*u[0]+(p[1]-c[1])*u[1]+(p[2]-c[2])*u[2];
+  for(const p of pts){const r=rise(p);for(let j=0;j<3;j++)p[j]-=u[j]*r}
+  const far=[pts[0],pts[10]].map(p=>Math.hypot(...p.map((n,j)=>n-c[j])));
+  pts.forEach((p,i)=>{const q=Math.hypot(...p.map((n,j)=>n-c[j]))/far[i<5?0:1];for(let j=0;j<3;j++)p[j]-=u[j]*h*.4*q*q});
+  const at=[0];for(let i=1;i<11;i++)at[i]=at[i-1]+Math.hypot(...[0,1,2].map(j=>pts[i][j]-pts[i-1][j]))/h;
+  const mid=at[5],pos=at.map(n=>n-mid);
+  const spline=(i,t,j)=>{const g=n=>pts[Math.max(0,Math.min(10,n))][j],a=g(i-1),b=g(i),c=g(i+1),d=g(i+2);
+    return .5*(2*b+(c-a)*t+(2*a-5*b+4*c-d)*t*t+(3*b-a-3*c+d)*t*t*t)};
+  return {h,left:pos[0],right:pos[10],at(s,v){let i=0;while(i<9&&s>pos[i+1])i++;const t=(s-pos[i])/(pos[i+1]-pos[i]);
+    return [spline(i,t,0)+u[0]*h*(v-.12),spline(i,t,1)+u[1]*h*(v-.12)]}}}
+function trace(b,points,close){bx.beginPath();points.forEach(([s,v],i)=>{const p=b.at(s,v);i?bx.lineTo(p[0],p[1]):bx.moveTo(p[0],p[1])});if(close)bx.closePath()}
+function box(l,r,lo,hi,c=0){const o=[],n=24,arc=(x,y,a)=>{for(let i=0;i<=6;i++){const q=a+i*Math.PI/12;o.push([x+c*Math.cos(q),y+c*Math.sin(q)])}};
+  if(c){arc(r-c,hi-c,0);for(let i=1;i<n;i++)o.push([r-c+(l-r+2*c)*i/n,hi]);arc(l+c,hi-c,Math.PI/2);arc(l+c,lo+c,Math.PI);for(let i=1;i<n;i++)o.push([l+c+(r-l-2*c)*i/n,lo]);arc(r-c,lo+c,Math.PI*1.5);return o}
+  for(let i=0;i<=n;i++)o.push([l+(r-l)*i/n,hi]);for(let i=n;i>=0;i--)o.push([l+(r-l)*i/n,lo]);return o}
+// Leaf emblem, centred on 0,0: a spiral that opens into a leaf with a pointed tip
+const LEAF=(()=>{const o=[];for(let i=0;i<=60;i++){const a=.6+i/60*Math.PI*3.35,r=.035+.225*i/60;o.push([r*Math.cos(a),r*Math.sin(a)])}return o})();
+const curve=(a,b,c)=>Array.from({length:15},(_,i)=>{const t=i/14;return [0,1].map(j=>(1-t)*(1-t)*a[j]+2*t*(1-t)*b[j]+t*t*c[j])});
+const LEAF_BODY=[...curve(LEAF[60],[.05,-.33],[.27,-.2]),...curve([.27,-.2],[.37,-.08],[.46,.24]),...curve([.46,.24],[.2,.36],[0,.3]),...curve([0,.3],[-.2,.28],[-.27,.08])];
+const LEAF_STEM=[[-.27,.08],[-.46,-.27],[-.13,-.235]];
+function drawBand(){
+  const b=bandShape(),{h}=b,W=layer.width,H=layer.height;bx.clearRect(0,0,W,H);bx.lineJoin=bx.lineCap='round';
+  const fill=(pts,style)=>{trace(b,pts,true);bx.fillStyle=style;bx.fill()},line=(pts,w,style,close)=>{trace(b,pts,close);bx.lineWidth=w*h;bx.strokeStyle=style;bx.stroke()};
+  const across=(l,r,stops)=>{const p=b.at(l,.5),q=b.at(r,.5),g=bx.createLinearGradient(p[0],p[1],q[0],q[1]);stops.forEach(([o,c])=>g.addColorStop(o,c));return g};
+  const down=(lo,hi,stops)=>{const p=b.at(0,hi),q=b.at(0,lo),g=bx.createLinearGradient(p[0],p[1],q[0],q[1]);stops.forEach(([o,c])=>g.addColorStop(o,c));return g};
+  // Cloth
+  bx.save();bx.shadowColor='#000a';bx.shadowBlur=h*.18;bx.shadowOffsetY=h*.06;fill(box(b.left,b.right,0,1),'#1d2f57');bx.restore();
+  fill(box(b.left,b.right,0,1),down(0,1,[[0,'#2f4a80'],[.35,'#22386a'],[1,'#121f3f']]));
+  fill(box(b.left,b.right,0,1),across(b.left,b.right,[[0,'#000a'],[.2,'#0000'],[.8,'#0000'],[1,'#000a']]));
+  for(const v of [.07,.93])line(Array.from({length:25},(_,i)=>[b.left+(b.right-b.left)*i/24,v]),.018,'#7f97cc66');
+  // Metal plate
+  const w=Math.min(1.55,b.right*.72,-b.left*.72),plate=box(-w,w,.09,.91,.12);
+  bx.save();bx.shadowColor='#000c';bx.shadowBlur=h*.1;bx.shadowOffsetY=h*.03;fill(plate,'#9aa3ad');bx.restore();
+  fill(plate,down(.09,.91,[[0,'#eef2f5'],[.3,'#b9c1c9'],[.55,'#8d969f'],[1,'#c3cad1']]));
+  fill(plate,across(-w,w,[[0,'#0006'],[.25,'#fff3'],[.42,'#fff0'],[.7,'#fff2'],[1,'#0006']]));
+  line(plate,.03,'#59616a',true);line(box(-w+.05,w-.05,.14,.86,.09),.015,'#ffffff80',true);
+  for(const side of [-1,1])for(const v of [.26,.5,.74]){const p=b.at(side*(w-.17),v),r=h*.052;
+    const g=bx.createRadialGradient(p[0]-r*.3,p[1]-r*.4,0,p[0],p[1],r);g.addColorStop(0,'#fff');g.addColorStop(1,'#5c646d');bx.fillStyle=g;bx.beginPath();bx.arc(p[0],p[1],r,0,7);bx.fill()}
+  // Emblem. The picture is mirrored on screen, so flip it here to read correctly.
+  const put=pts=>pts.map(([x,y])=>[-x*1.05,.5+y*1.05]);
+  for(const [dy,c,wd] of [[-.02,'#ffffffb0',.05],[0,'#20262d',.05]]){const m=pts=>put(pts).map(([x,y])=>[x,y+dy]);
+    line(m(LEAF),wd,c);line(m(LEAF_BODY),wd,c);line(m(LEAF_STEM),wd,c)}
+  // Keep a hand in front of the face visible: cut its shape out of the band
+  if(hand){const q=i=>[hand[i].x*W,hand[i].y*H],s=Math.hypot(q(5)[0]-q(17)[0],q(5)[1]-q(17)[1]);bx.save();bx.globalCompositeOperation='destination-out';
+    bx.beginPath();[0,1,5,9,13,17].forEach((i,n)=>n?bx.lineTo(...q(i)):bx.moveTo(...q(i)));bx.closePath();bx.lineWidth=s*.3;bx.fill();bx.stroke();
+    for(const f of [[1,2,3,4],[5,6,7,8],[9,10,11,12],[13,14,15,16],[17,18,19,20]]){bx.beginPath();f.forEach((i,n)=>n?bx.lineTo(...q(i)):bx.moveTo(...q(i)));bx.stroke()}bx.restore()}
+  vx.drawImage(layer,0,0)}
+
+// --- Webcam hand and face tracking (MediaPipe). Video is processed on this computer only. ---
 const MP='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+
 let tracker,stream,lost=0,lastV=-1;
-async function loadTracker(){if(tracker)return;const m=await import(MP+'/vision_bundle.mjs'),files=await m.FilesetResolver.forVisionTasks(MP+'/wasm');
+async function loadTracker(){if(tracker&&faceTracker)return;const m=await import(MP+'/vision_bundle.mjs'),files=await m.FilesetResolver.forVisionTasks(MP+'/wasm');
   const opts=d=>({baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',delegate:d},runningMode:'VIDEO',numHands:1});
-  try{tracker=await m.HandLandmarker.createFromOptions(files,opts('GPU'))}catch(e){tracker=await m.HandLandmarker.createFromOptions(files,opts('CPU'))}}
+  try{tracker=await m.HandLandmarker.createFromOptions(files,opts('GPU'))}catch(e){tracker=await m.HandLandmarker.createFromOptions(files,opts('CPU'))}
+  const face=d=>({baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',delegate:d},runningMode:'VIDEO',numFaces:1});
+  try{faceTracker=await m.FaceLandmarker.createFromOptions(files,face('GPU'))}catch(e){faceTracker=await m.FaceLandmarker.createFromOptions(files,face('CPU'))}}
 function useHand(l){
   if(!l){if(++lost>8){want.seen=want.fist=false;say('Show one open hand to the camera')}return}
   lost=0;const W=V.videoWidth,H=V.videoHeight,va=W/H,ca=16/9;
@@ -162,16 +229,20 @@ function useHand(l){
   want.size=Math.max(.07,Math.min(.36,Math.max(dist(0,9),dist(5,17)*1.3)*.95));
   if(!want.seen&&!releasing)Object.assign(now,{x:want.x,y:want.y,size:want.size});
   want.seen=true;say(releasing?'Release!':want.fist?'Open your hand to form it':charge<1?'Charging':'Ready. Make a fist to release')}
-function track(){if(V.readyState>=2&&V.currentTime!==lastV){lastV=V.currentTime;useHand(tracker.detectForVideo(V,performance.now()).landmarks[0])}}
-function stop(){camera=false;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;V.srcObject=null;fit=[1,1];
+function track(){if(V.readyState>=2&&V.currentTime!==lastV){lastV=V.currentTime;const t=performance.now();
+  if(view.width!==V.videoWidth||view.height!==V.videoHeight){view.width=layer.width=V.videoWidth;view.height=layer.height=V.videoHeight}
+  const found=tracker.detectForVideo(V,t).landmarks[0];useHand(found);if(found||lost>4)hand=found;
+  vx.drawImage(V,0,0);if(bandOn){useFace(faceTracker.detectForVideo(V,t).faceLandmarks[0]);if(face)drawBand()}fresh=true}}
+function stop(){camera=false;face=hand=null;$('h').hidden=true;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;V.srcObject=null;fit=[1,1];
   Object.assign(want,{seen:true,fist:false,size:.2});B.textContent='Turn on camera'}
 B.onclick=async()=>{if(camera){stop();say('Move the mouse to form it. Click and hold to release.');return}
   B.disabled=true;try{say('Waiting for camera permission');
     stream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:720},facingMode:'user'}});
     V.srcObject=stream;await V.play();say('Loading hand tracking');await loadTracker();
-    want.seen=false;charge=0;releasing=false;lost=0;camera=true;B.textContent='Turn off camera'
+    want.seen=false;charge=0;releasing=false;lost=0;camera=true;B.textContent='Turn off camera';$('h').hidden=false
   }catch(e){stop();say({NotFoundError:'No camera found. Plug one in and try again.',NotAllowedError:'Camera blocked. Allow it in the browser and in Windows privacy settings.',NotReadableError:'Another app is using the camera. Close it and try again.'}[e.name]||'Could not start: '+e.message)}
   B.disabled=false};
+$('h').onclick=()=>{bandOn=!bandOn;face=null;$('h').setAttribute('aria-pressed',bandOn);$('h').textContent='Headband: '+(bandOn?'on':'off')};
 
 let last=0;
 (function frame(t){requestAnimationFrame(frame);if(window.paused)return;const dt=Math.min((t-last)/1000||0,.05);last=t;if(camera)track();update(dt);draw()})(0);
