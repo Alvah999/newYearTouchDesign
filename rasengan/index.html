@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Rasengan</title>
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;font:15px system-ui;color:#d6e8f5}
+body{display:grid;place-items:center}
+canvas{width:min(100vw,177.78vh);aspect-ratio:16/9;touch-action:none}
+#ui{position:fixed;left:0;right:0;bottom:14px;display:flex;flex-wrap:wrap;gap:12px;justify-content:center;align-items:center;pointer-events:none}
+#s{background:#000b;padding:8px 12px;border-radius:6px}
+button{pointer-events:auto;font:inherit;padding:9px 14px;border:0;border-radius:6px;background:#5cc8ff;color:#001626;cursor:pointer}
+button:focus-visible{outline:2px solid #fff;outline-offset:2px}
+video{position:fixed;width:2px;height:2px;opacity:0;pointer-events:none}
+</style>
+</head>
+<body>
+<canvas id="c" width="1280" height="720"></canvas>
+<video id="v" playsinline muted></video>
+<div id="ui"><div id="s" role="status">Move the mouse to form it. Click and hold to release.</div><button id="b">Turn on camera</button></div>
+<script id="frag" type="x-shader">
+// RASENGAN: a spinning ball of blue energy, drawn over the camera image.
+uniform vec4 uHand;   // x, y, charge, time. Charge is 0 to 1, or negative while releasing.
+uniform vec4 uBall;   // radius, camera on (0 or 1), camera scale x, camera scale y
+layout(location = 0) out vec4 fragColor;
+
+const float SPIN = 7.0;        // rotation speed
+const float STRANDS = 9.0;     // more = finer lines
+const float GLOW = 1.0;        // light around the ball
+const vec3 DEEP = vec3(0.03, 0.22, 1.00);
+const vec3 CYAN = vec3(0.25, 0.75, 1.00);
+
+float hash(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.zyx + 31.32);
+    return fract((p.x + p.y) * p.z);
+}
+float noise(vec3 p) {
+    vec3 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    vec2 e = vec2(0.0, 1.0);
+    return mix(mix(mix(hash(i), hash(i + e.yxx), f.x), mix(hash(i + e.xyx), hash(i + e.yyx), f.x), f.y),
+               mix(mix(hash(i + e.xxy), hash(i + e.yxy), f.x), mix(hash(i + e.xyy), hash(i + e.yyy), f.x), f.y), f.z);
+}
+mat2 turn(float a) { float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
+
+// Thin bright lines wrapped around a sphere, spinning about a tilted axis
+float strands(vec3 p, float layer, float t) {
+    p.xy = turn(layer * 1.3 + 0.4) * p.xy;
+    p.yz = turn(layer * 2.1) * p.yz;
+    p.xz = turn(t * (1.0 + 0.23 * layer) + p.y * 2.5) * p.xz;
+    float n = noise(vec3(p.x * 1.6, p.y * STRANDS, p.z * 1.6) + layer * 17.0);
+    return pow(1.0 - abs(2.0 * n - 1.0), 7.0);
+}
+
+void main() {
+    vec2 uv = vUV.st;
+    vec2 pos = (uv * 2.0 - 1.0) * vec2(1.0, 0.5625);
+    float t = uHand.w;
+    float charge = clamp(abs(uHand.z), 0.0, 1.0);
+    float boom = uHand.z < 0.0 ? 1.0 - charge : 0.0;     // 0 to 1 while releasing
+    float form = uHand.z < 0.0 ? 1.0 : smoothstep(0.0, 1.0, charge);
+    float fade = 1.0 - boom;
+
+    float R = max(uBall.x * form * (1.0 + 1.5 * boom), 0.001);
+    R *= 1.0 + 0.025 * sin(t * 31.0) * form;             // unstable flicker
+    vec2 d = (pos - uHand.xy) / R;
+    float r = length(d), a = atan(d.y, d.x);
+
+    // Background: the camera, darkened so the energy stands out
+    vec3 cam = texture(sTD2DInputs[0], 0.5 + (uv - 0.5) * uBall.zw).rgb * uBall.y;
+    vec3 colour = cam * mix(1.0, 0.45, form * fade);
+    colour += vec3(0.004, 0.010, 0.030) * (1.0 - uBall.y);
+    colour += cam * CYAN * 2.2 * form * fade * exp(-r * 0.75);   // light on your hand
+
+    vec3 light = vec3(0.0);
+    if (form > 0.01 && r < 1.0) {                        // the ball
+        float z = sqrt(1.0 - r * r), lines = 0.0;
+        for (int i = 0; i < 3; i++) {
+            float k = float(i);
+            lines += strands(vec3(d, z), k, t * SPIN);
+            lines += 0.55 * strands(vec3(d, -z), k + 3.0, t * SPIN);
+        }
+        colour *= 1.0 - 0.75 * fade * smoothstep(1.0, 0.75, r);
+        light += DEEP * (0.45 + 0.9 * pow(r, 4.0));
+        light += mix(CYAN, vec3(1.0), 0.45) * lines * 0.75;
+        light += vec3(0.75, 0.93, 1.0) * 2.6 * exp(-r * r * 9.0);
+        light *= smoothstep(1.0, 0.93, r) * fade;
+    }
+    if (form > 0.01 && r < 5.0) {                        // glow and wind outside
+        float outside = smoothstep(0.90, 1.05, r);
+        light += mix(DEEP, CYAN, 0.35) * GLOW * outside * exp(-(r - 1.0) * 2.4) * 0.9 * fade;
+        vec2 w = turn(t * SPIN * 0.8 + 3.0 * log(r + 0.05)) * (d / max(r, 0.001));
+        float wind = pow(noise(vec3(w * 2.6, r * 4.0 - t * 2.0)), 5.0);
+        light += CYAN * wind * 5.0 * outside * exp(-(r - 1.0) * 1.7) * fade;
+    }
+    if (boom > 0.0) {                                    // release: flash, ring, rays
+        float q = length(pos - uHand.xy) / max(uBall.x, 0.001);
+        float ring = q - 9.0 * sqrt(boom);
+        light += CYAN * 1.8 * exp(-ring * ring * 5.0) * fade;
+        float rays = pow(noise(vec3(cos(a) * 9.0, sin(a) * 9.0, 4.0)), 4.0);
+        light += mix(CYAN, vec3(1.0), 0.4) * rays * 7.0 * exp(-q * 0.30) * smoothstep(0.0, -1.5, ring) * fade * fade;
+        light += vec3(0.7, 0.9, 1.0) * 2.5 * pow(fade, 6.0) * exp(-q * 0.35);
+    }
+    fragColor = vec4(1.0 - (1.0 - min(colour, 1.0)) * exp(-light), 1.0);
+}
+</script>
+<script>
+const $=i=>document.getElementById(i),C=$('c'),V=$('v'),B=$('b');
+const say=t=>{if($('s').textContent!==t)$('s').textContent=t};
+const gl=C.getContext('webgl2',{preserveDrawingBuffer:true});
+if(!gl){say('This browser cannot run the effect (needs WebGL2).');throw Error('no webgl2')}
+
+// --- Drawing ---
+const HEAD='#version 300 es\nprecision highp float;precision highp int;\n';
+function program(vs,fs){const p=gl.createProgram();
+  for(const [type,src] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));gl.attachShader(p,s)}
+  gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));return p}
+const P=program(HEAD+'out vec3 vUV;void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);vUV=vec3(p,0);gl_Position=vec4(p*2.-1.,0,1);}',
+  HEAD+'in vec3 vUV;uniform sampler2D sTD2DInputs[1];\n'+$('frag').textContent);
+gl.useProgram(P);gl.bindVertexArray(gl.createVertexArray());
+gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);
+gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));
+for(const [k,v] of [[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,k,v);
+const uHand=gl.getUniformLocation(P,'uHand'),uBall=gl.getUniformLocation(P,'uBall');
+
+// --- State: where the hand is, and how charged the ball is ---
+const CHARGE_TIME=1.2,RELEASE_TIME=0.9;
+const want={x:0,y:0,size:.2,seen:true,fist:false},now={x:0,y:0,size:.2};
+let charge=0,releasing=false,time=0,camera=false,fit=[1,1];
+function update(dt){time+=dt;const k=1-Math.exp(-dt*22);
+  if(!releasing)for(const i of ['x','y','size'])now[i]+=(want[i]-now[i])*k;
+  if(want.seen&&want.fist&&charge>.35&&!releasing){releasing=true;charge=1}
+  if(releasing){charge-=dt/RELEASE_TIME;if(charge<=0){charge=0;releasing=false}}
+  else charge=Math.max(0,Math.min(1,charge+(want.seen&&!want.fist?dt/CHARGE_TIME:-dt/.4)))}
+function draw(){if(camera&&V.readyState>=2)gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,V);
+  gl.uniform4f(uHand,now.x,now.y,releasing?-Math.max(charge,.0001):charge,time);
+  gl.uniform4f(uBall,now.size,camera?1:0,-fit[0],fit[1]);gl.drawArrays(gl.TRIANGLES,0,3)}
+
+// --- Mouse and touch ---
+C.onpointermove=e=>{if(camera)return;const r=C.getBoundingClientRect();want.x=(e.clientX-r.left)/r.width*2-1;want.y=(1-(e.clientY-r.top)/r.height*2)*.5625};
+C.onpointerdown=()=>{if(!camera)want.fist=true};
+onpointerup=onpointercancel=()=>{if(!camera)want.fist=false};
+
+// --- Webcam hand tracking (MediaPipe). Video is processed on this computer only. ---
+const MP='https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
+let tracker,stream,lost=0,lastV=-1;
+async function loadTracker(){if(tracker)return;const m=await import(MP+'/vision_bundle.mjs'),files=await m.FilesetResolver.forVisionTasks(MP+'/wasm');
+  const opts=d=>({baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',delegate:d},runningMode:'VIDEO',numHands:1});
+  try{tracker=await m.HandLandmarker.createFromOptions(files,opts('GPU'))}catch(e){tracker=await m.HandLandmarker.createFromOptions(files,opts('CPU'))}}
+function useHand(l){
+  if(!l){if(++lost>8){want.seen=want.fist=false;say('Show one open hand to the camera')}return}
+  lost=0;const W=V.videoWidth,H=V.videoHeight,va=W/H,ca=16/9;
+  fit=va>ca?[ca/va,1]:[1,va/ca];                       // crop the camera to 16:9
+  const px=i=>-(l[i].x*2-1)/fit[0],py=i=>-(l[i].y*2-1)/fit[1]*.5625;
+  const dist=(a,b)=>Math.hypot(px(a)-px(b),py(a)-py(b));
+  let folded=0;for(const [tip,mid] of [[8,6],[12,10],[16,14],[20,18]])if(dist(tip,0)<dist(mid,0)*1.05)folded++;
+  want.fist=want.fist?folded>=2:folded>=3;
+  want.x=(px(0)+px(9)*2)/3;want.y=(py(0)+py(9)*2)/3;
+  want.size=Math.max(.07,Math.min(.36,Math.max(dist(0,9),dist(5,17)*1.3)*.95));
+  if(!want.seen&&!releasing)Object.assign(now,{x:want.x,y:want.y,size:want.size});
+  want.seen=true;say(releasing?'Release!':want.fist?'Open your hand to form it':charge<1?'Charging':'Ready. Make a fist to release')}
+function track(){if(V.readyState>=2&&V.currentTime!==lastV){lastV=V.currentTime;useHand(tracker.detectForVideo(V,performance.now()).landmarks[0])}}
+function stop(){camera=false;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;V.srcObject=null;fit=[1,1];
+  Object.assign(want,{seen:true,fist:false,size:.2});B.textContent='Turn on camera'}
+B.onclick=async()=>{if(camera){stop();say('Move the mouse to form it. Click and hold to release.');return}
+  B.disabled=true;try{say('Waiting for camera permission');
+    stream=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:720},facingMode:'user'}});
+    V.srcObject=stream;await V.play();say('Loading hand tracking');await loadTracker();
+    want.seen=false;charge=0;releasing=false;lost=0;camera=true;B.textContent='Turn off camera'
+  }catch(e){stop();say({NotFoundError:'No camera found. Plug one in and try again.',NotAllowedError:'Camera blocked. Allow it in the browser and in Windows privacy settings.',NotReadableError:'Another app is using the camera. Close it and try again.'}[e.name]||'Could not start: '+e.message)}
+  B.disabled=false};
+
+let last=0;
+(function frame(t){requestAnimationFrame(frame);if(window.paused)return;const dt=Math.min((t-last)/1000||0,.05);last=t;if(camera)track();update(dt);draw()})(0);
+</script>
+</body>
+</html>
