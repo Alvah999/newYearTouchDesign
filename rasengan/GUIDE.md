@@ -4,6 +4,8 @@ A fan-made hand effect inspired by Naruto. Open your hand to form a spinning bal
 
 ## In the browser
 
+Online: <https://alvah999.github.io/newYearTouchDesign/rasengan/>. Or run it on your own computer:
+
 1. In the main project folder, run `node serve.js`.
 2. Open <http://localhost:8127/rasengan/> in Chrome or Edge.
 3. Click **Turn on camera** and allow access.
